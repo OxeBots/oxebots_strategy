@@ -33,42 +33,47 @@
         <IsBallInOurHalf ball_x="{ball_x}"/>
         <ReactiveFallback name="CoverGoalActions">
           <!--
-            COMO TROCAR ENTRE OPÇÃO A e OPÇÃO B (cartão amarelo / -1 robô, sem recompilar):
-            Altere `alone_defender_aggressive` em oxebots_bringup/config/match_config.yaml:
-              - false (padrão) = Opção A: contém com MarkOpponent (280 mm) se o adversário estiver
-                                 dominando colado, e intercepta/afasta toda bola solta fora da área.
-              - true           = Opção B: pula a contenção e vai direto interceptar/afastar qualquer
-                                 bola fora da pequena área (mesmo com adversário colado).
+            SELEÇÃO DE ESTRATÉGIA NA NOSSA METADE (`own_half_mode` em match_config.yaml ou ao vivo
+            via `ros2 param set /strategy_node_1 own_half_mode <modo>`):
+              - "clear": afasta/chuta para fora na defesa com DefenderClear -> KickBall (ou contém com
+                         MarkOpponent se alone_defender_aggressive == false). Também ativado sozinho
+                         quando `clear_when_winning: true` e o placar do GC mostra vitória nossa.
+              - "shoot": pula o DefenderClear e usa o AttackerLogicLoop chutando direto ao gol mesmo
+                         de dentro da nossa metade (kicker forte).
+              - "carry": pula o DefenderClear e conduz/empurra a bola alinhada até cruzar o meio de
+                         campo, disparando o chute ao passar.
+            Em TODOS os 3 modos, se a bola estiver dentro da nossa pequena área (R-22), o robô de
+            linha cobre o rebote fora da área com ShadowBall.
           -->
-          <!-- 1. Opção A (ativa quando alone_defender_aggressive == false):
-                  adversário dominando colado -> fecha a linha de chute mais justo (280 mm) -->
-          <ReactiveSequence name="ContainOpponentWithBall">
-            <Inverter>
-              <IsValueTrue value="{alone_defender_aggressive}"/>
-            </Inverter>
-            <IsOpponentControllingBall opponent_controlling="{opponent_controlling}"/>
-            <MarkOpponent ball="{ball}" my_goal_x="{my_goal_x}" block_distance="280.0"/>
+          <!-- 0. Bola na pequena área do goleiro (R-22): fecha ângulo/rebote fora da área em qualquer modo -->
+          <ReactiveSequence name="CoverReboundWhenBallInArea">
+            <IsBallInArea ball_x="{ball_x}" ball_y="{ball_y}"/>
+            <ShadowBall ball="{ball}" ball_vel="{ball_vel}" my_goal_x="{my_goal_x}" ratio="0.35"/>
           </ReactiveSequence>
 
-          <!-- 2. Bola livre/em movimento (Opção A) ou qualquer bola fora da área (Opção B):
-                  intercepta e afasta firme (<= 3,0 m/s) -->
-          <ReactiveSequence name="ClearLooseBallWhenAlone">
-            <Inverter>
-              <IsBallInArea ball_x="{ball_x}" ball_y="{ball_y}"/>
-            </Inverter>
-            <Sequence name="AloneEngageAndKick">
-              <DefenderClear
-                robot_id="{robot_id}"
-                ball_x="{ball_x}"
-                ball_y="{ball_y}"
-                my_goal_x="{my_goal_x}"
-                kick_speed="{alone_kick_speed}"/>
-              <KickBall robot_id="{robot_id}" kick_speed="{alone_kick_speed}"/>
-            </Sequence>
-          </ReactiveSequence>
+          <!-- Modo 1 ("clear"): contenção + bote/chutão de alívio quando own_half_clear == true -->
+          <ReactiveSequence name="ClearModeWhenAlone">
+            <IsValueTrue value="{own_half_clear}"/>
+            <ReactiveFallback name="ClearOrContainActions">
+              <ReactiveSequence name="ContainOpponentWithBall">
+                <Inverter>
+                  <IsValueTrue value="{alone_defender_aggressive}"/>
+                </Inverter>
+                <IsOpponentControllingBall opponent_controlling="{opponent_controlling}"/>
+                <MarkOpponent ball="{ball}" my_goal_x="{my_goal_x}" block_distance="280.0"/>
+              </ReactiveSequence>
 
-          <!-- 3. Bola na pequena área do goleiro (R-22): fecha ângulo/rebote fora da área -->
-          <ShadowBall ball="{ball}" ball_vel="{ball_vel}" my_goal_x="{my_goal_x}" ratio="0.35"/>
+              <Sequence name="AloneEngageAndKick">
+                <DefenderClear
+                  robot_id="{robot_id}"
+                  ball_x="{ball_x}"
+                  ball_y="{ball_y}"
+                  my_goal_x="{my_goal_x}"
+                  kick_speed="{alone_kick_speed}"/>
+                <KickBall robot_id="{robot_id}" kick_speed="{alone_kick_speed}"/>
+              </Sequence>
+            </ReactiveFallback>
+          </ReactiveSequence>
         </ReactiveFallback>
       </ReactiveSequence>
 
@@ -99,17 +104,23 @@
 
                 <ReactiveFallback name="ApproachAndKick">
                   <Sequence name="Shoot">
-                    <Inverter>
-                      <IsBallInOurHalf ball_x="{ball_x}" />
-                    </Inverter>
+                    <Fallback name="CanShootFromHere">
+                      <Inverter>
+                        <IsBallInOurHalf ball_x="{ball_x}" />
+                      </Inverter>
+                      <IsValueTrue value="{own_half_shoot}" />
+                    </Fallback>
                     <IsBallClose robot_id="{robot_id}" distance_threshold="106.0" angle_threshold_deg="8.0"/>
                     <KickBall robot_id="{robot_id}" kick_speed="3.0"/>
                   </Sequence>
 
                   <ReactiveSequence name="Realign">
-                    <Inverter>
-                      <IsBallInOurHalf ball_x="{ball_x}" />
-                    </Inverter>
+                    <Fallback name="CanRealignToShootHere">
+                      <Inverter>
+                        <IsBallInOurHalf ball_x="{ball_x}" />
+                      </Inverter>
+                      <IsValueTrue value="{own_half_shoot}" />
+                    </Fallback>
                     <GoToPoint robot_id="{robot_id}" x="{int_cap_x}" y="{int_cap_y}"
                                face_x="{int_carry_face_x}" face_y="{int_carry_face_y}"
                                tolerance="0.0" planner="straight_line" />

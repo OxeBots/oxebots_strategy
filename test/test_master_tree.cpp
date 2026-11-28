@@ -1018,4 +1018,43 @@ TEST_F(LoneAttackerTest, DefenderReturningHandsTheGoalBackAndTheAttackResumes)
   EXPECT_TRUE(h->ran("UpdateBallPosition"));
 }
 
+TEST_F(LoneAttackerTest, OwnHalfModeShootSkipsDefenderClearAndShootsFromOwnHalf)
+{
+  s().has_defender = false;
+  s().own_half_mode = "shoot";
+  h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
+  h->setStatus("GoToPoint", NodeStatus::SUCCESS);
+  h->setStatus("IsBallClose", NodeStatus::SUCCESS);
+  h->tick();
+  EXPECT_NE(h->branch(), "CoverGoalWhenAlone");
+  EXPECT_FALSE(h->ran("DefenderClear"));
+  EXPECT_TRUE(h->ran("KickBall"));
+
+  // Mesmo em modo "shoot", se a bola entrar na própria área (R-22), protege fora dela com ShadowBall
+  h->setStatus("IsBallInArea", NodeStatus::SUCCESS);
+  h->tick();
+  EXPECT_EQ(h->branch(), "CoverGoalWhenAlone");
+  EXPECT_TRUE(h->ran("ShadowBall"));
+  EXPECT_FALSE(h->ran("KickBall"));
+}
+
+TEST_F(LoneAttackerTest, OwnHalfModeCarryConducesInOwnHalfAndShootsAcrossMidfield)
+{
+  s().has_defender = false;
+  s().own_half_mode = "carry";
+  h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
+  h->setStatus("GoToPoint", NodeStatus::SUCCESS);
+  h->setStatus("IsBallClose", NodeStatus::SUCCESS);
+  h->tick();
+  EXPECT_NE(h->branch(), "CoverGoalWhenAlone");
+  EXPECT_FALSE(h->ran("DefenderClear"));
+  EXPECT_FALSE(h->ran("KickBall"));
+  EXPECT_EQ(h->rawPort("GoToPoint", "x"), "{int_carry_x}");
+
+  // Assim que a bola cruza o meio de campo, dispara o chute ao gol
+  h->setStatus("IsBallInOurHalf", NodeStatus::FAILURE);
+  h->tick();
+  EXPECT_TRUE(h->ran("KickBall"));
+}
+
 }  // namespace

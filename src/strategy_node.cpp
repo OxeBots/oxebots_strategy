@@ -64,6 +64,8 @@ public:
     this->declare_parameter<double>("max_angular_speed", 3.0);
     this->declare_parameter<double>("min_angular_speed", 0.0);
     this->declare_parameter<bool>("alone_defender_aggressive", false);
+    this->declare_parameter<std::string>("own_half_mode", "clear");
+    this->declare_parameter<bool>("clear_when_winning", false);
 
     is_yellow_ = this->get_parameter("is_yellow_team").as_bool();
     invert_sides_ = this->get_parameter("invert_sides").as_bool();
@@ -82,6 +84,8 @@ public:
     min_angular_speed_ = movement::effectiveMinSpeed(
       this->get_parameter("min_angular_speed").as_double(), max_angular_speed_);
     alone_defender_aggressive_ = this->get_parameter("alone_defender_aggressive").as_bool();
+    own_half_mode_ = sanitizeOwnHalfMode(this->get_parameter("own_half_mode").as_string());
+    clear_when_winning_ = this->get_parameter("clear_when_winning").as_bool();
 
     blackboard_ = BT::Blackboard::create();
     setup_blackboard();
@@ -300,6 +304,9 @@ private:
     // RoleAssignment não se assume time reduzido); fica falso com só goleiro + atacante.
     blackboard_->set("has_defender", true);
     blackboard_->set("alone_defender_aggressive", alone_defender_aggressive_);
+    blackboard_->set("own_half_mode", own_half_mode_);
+    blackboard_->set("own_half_clear", own_half_mode_ == "clear");
+    blackboard_->set("own_half_shoot", own_half_mode_ == "shoot");
     blackboard_->set("role", std::string("idle"));
     blackboard_->set("role_epoch", 0u);
     blackboard_->set("active_ids", std::vector<uint32_t>{});
@@ -436,6 +443,24 @@ public:
     blackboard_->set("min_linear_speed", min_linear_speed_);
     blackboard_->set("max_angular_speed", max_angular_speed_);
     blackboard_->set("min_angular_speed", min_angular_speed_);
+
+    // Modo na nossa metade do campo ("clear" | "shoot" | "carry"), atualizado a cada tick para
+    // permitir troca ao vivo via `ros2 param set` sem reiniciar o nó, e override automático
+    // pelo placar do GC quando clear_when_winning=true.
+    alone_defender_aggressive_ = this->get_parameter("alone_defender_aggressive").as_bool();
+    own_half_mode_ = sanitizeOwnHalfMode(this->get_parameter("own_half_mode").as_string());
+    clear_when_winning_ = this->get_parameter("clear_when_winning").as_bool();
+    const uint32_t our_score = ref ? (is_yellow_ ? ref->yellow.score : ref->blue.score) : 0u;
+    const uint32_t their_score = ref ? (is_yellow_ ? ref->blue.score : ref->yellow.score) : 0u;
+    const bool winning_on_gc = clear_when_winning_ && (ref != nullptr) && (!gs || !gs->stale) &&
+      (our_score > their_score);
+    const std::string effective_own_half_mode =
+      winning_on_gc ? std::string("clear") : own_half_mode_;
+
+    blackboard_->set("alone_defender_aggressive", alone_defender_aggressive_);
+    blackboard_->set("own_half_mode", effective_own_half_mode);
+    blackboard_->set("own_half_clear", effective_own_half_mode == "clear");
+    blackboard_->set("own_half_shoot", effective_own_half_mode == "shoot");
 
     // 2. Geometria e Lado do Campo (Capítulo 20 §O lado do campo)
     if (geom) {
@@ -897,6 +922,18 @@ public:
     return last_selected_goal_y_;
   }
 
+  std::string sanitizeOwnHalfMode(const std::string & raw)
+  {
+    if (raw == "clear" || raw == "shoot" || raw == "carry") {
+      return raw;
+    }
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 5000,
+      "own_half_mode inválido ('%s'); valores aceitos: 'clear', 'shoot', 'carry'. Usando 'clear'.",
+      raw.c_str());
+    return "clear";
+  }
+
   bool is_yellow_;
   bool invert_sides_;
   int robot_id_;
@@ -917,6 +954,8 @@ public:
   double max_angular_speed_{3.0};
   double min_angular_speed_{0.0};
   bool alone_defender_aggressive_{false};
+  std::string own_half_mode_{"clear"};
+  bool clear_when_winning_{false};
 
   bool has_last_ball_{false};
   Pose2D last_ball_{0.0, 0.0, 0.0};

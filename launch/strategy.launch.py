@@ -22,6 +22,7 @@ def launch_setup(context, *args, **kwargs):
     bt_xml = LaunchConfiguration("bt_xml").perform(context)
     invert_sides = LaunchConfiguration("invert_sides").perform(context)
     require_gc = LaunchConfiguration("require_gc").perform(context)
+    own_half_mode = LaunchConfiguration("own_half_mode").perform(context)
 
     # Helper to create nodes for each robot
     def create_robot_nodes(robot_id):
@@ -34,6 +35,9 @@ def launch_setup(context, *args, **kwargs):
 
         if require_gc:
             strategy_parameters.append({"require_gc": require_gc.lower() in ("true", "1")})
+
+        if own_half_mode:
+            strategy_parameters.append({"own_half_mode": own_half_mode})
 
         # Only override if bt_xml is explicitly provided
         if bt_xml:
@@ -114,10 +118,17 @@ def generate_launch_description():
         description="Override require_gc in strategy (True/False)",
     )
 
+    declare_own_half_mode_arg = DeclareLaunchArgument(
+        "own_half_mode",
+        default_value="",
+        description="Override own_half_mode in strategy ('clear', 'shoot', or 'carry')",
+    )
+
     return LaunchDescription([
         declare_invert_sides_arg, 
         declare_bt_xml_arg,
         declare_config_file_arg,
         declare_require_gc_arg,
+        declare_own_half_mode_arg,
         OpaqueFunction(function=launch_setup)
     ])

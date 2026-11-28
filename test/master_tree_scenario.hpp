@@ -59,6 +59,7 @@ struct Scenario
   uint32_t kicker_id{999};  // NO_ROBOT
   bool has_defender{true};  // P03: falso com só goleiro + atacante em campo
   bool alone_defender_aggressive{false};  // false=Opção A (contenção), true=Opção B (bote direto)
+  std::string own_half_mode{"clear"};     // "clear" | "shoot" | "carry"
 
   // --- Cor e lado ---
   bool is_yellow{false};
@@ -98,6 +99,9 @@ struct Scenario
     bb.set("kicker_id", kicker_id);
     bb.set("has_defender", has_defender);
     bb.set("alone_defender_aggressive", alone_defender_aggressive);
+    bb.set("own_half_mode", own_half_mode);
+    bb.set("own_half_clear", own_half_mode == "clear");
+    bb.set("own_half_shoot", own_half_mode == "shoot");
 
     bb.set("is_yellow", is_yellow);
     bb.set("side_sign", side_sign);
@@ -139,6 +143,9 @@ inline const std::map<std::string, std::type_index> & expectedKeyTypes()
     {"kicker_id", typeid(uint32_t)},
     {"has_defender", typeid(bool)},
     {"alone_defender_aggressive", typeid(bool)},
+    {"own_half_mode", typeid(std::string)},
+    {"own_half_clear", typeid(bool)},
+    {"own_half_shoot", typeid(bool)},
     {"is_yellow", typeid(bool)},
     {"side_sign", typeid(int)},
     {"field_length", typeid(double)},
