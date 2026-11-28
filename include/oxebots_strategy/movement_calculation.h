@@ -143,8 +143,10 @@ private:
     // por kick_fire_window_ms e aplica kKickCooldown antes de aceitar outro pedido.
     // O cooldown persiste entre ativações, já que só importa para o PRÓXIMO pedido de chute.
     enum class KickPhase { IDLE, ADVANCING, FIRING };
-    static constexpr int kDefaultKickAdvanceDelayMs = 50;
-    static constexpr int kDefaultKickFireWindowMs = 150;
+    static constexpr int kDefaultKickAdvanceDelayMs = 120;
+    static constexpr int kDefaultKickMinContactMs = 35;
+    static constexpr double kDefaultKickContactDistMm = 99.0;
+    static constexpr int kDefaultKickFireWindowMs = 180;
     static constexpr std::chrono::milliseconds kKickCooldown{600};
     KickPhase kick_phase_ = KickPhase::IDLE;
     std::chrono::steady_clock::time_point kick_start_time_;

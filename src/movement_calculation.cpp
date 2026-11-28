@@ -70,6 +70,8 @@ PathFollowerNode::PathFollowerNode() : Node("path_follower_node") {
     this->declare_parameter("use_kalman_filter", true);
     this->declare_parameter("latency_comp_s", 0.045);
     this->declare_parameter("kick_advance_delay_ms", kDefaultKickAdvanceDelayMs);
+    this->declare_parameter("kick_min_contact_ms", kDefaultKickMinContactMs);
+    this->declare_parameter("kick_contact_dist_mm", kDefaultKickContactDistMm);
     this->declare_parameter("kick_fire_window_ms", kDefaultKickFireWindowMs);
     // --- Distância de Lookahead (Pure Pursuit) ---
     // Padrão calibrado: 140.0 mm (~2.8 células do grid do D* de 50 mm).
@@ -775,6 +777,9 @@ void PathFollowerNode::runKick(const movement::Coordinate& current_pos) {
     auto now = std::chrono::steady_clock::now();
     const int advance_delay_ms = std::max(0, static_cast<int>(
         this->get_parameter("kick_advance_delay_ms").as_int()));
+    const int min_contact_ms = std::max(0, static_cast<int>(
+        this->get_parameter("kick_min_contact_ms").as_int()));
+    const double contact_dist_mm = this->get_parameter("kick_contact_dist_mm").as_double();
     const int fire_window_ms = std::max(1, static_cast<int>(
         this->get_parameter("kick_fire_window_ms").as_int()));
 
@@ -785,16 +790,18 @@ void PathFollowerNode::runKick(const movement::Coordinate& current_pos) {
 
     if (kick_phase_ == KickPhase::ADVANCING) {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - kick_start_time_);
-        if (elapsed.count() >= advance_delay_ms) {
+        const double dist = last_game_data_
+            ? std::hypot(last_game_data_->ball.x - current_pos.x, last_game_data_->ball.y - current_pos.y)
+            : 1e9;
+        const bool contact_confirmed = (dist <= contact_dist_mm) && (elapsed.count() >= min_contact_ms);
+        if (contact_confirmed || elapsed.count() >= advance_delay_ms) {
             kick_phase_ = KickPhase::FIRING;
             kick_start_time_ = now;
             if (last_game_data_) {
-                const double dist = std::hypot(
-                    last_game_data_->ball.x - current_pos.x,
-                    last_game_data_->ball.y - current_pos.y);
                 RCLCPP_INFO(this->get_logger(),
-                    "Robô %d: pré-avanço concluído (%lld ms), disparando chute (dist=%.1f mm, vel=%.2f m/s).",
+                    "Robô %d: pré-avanço concluído (%lld ms, contato=%s), disparando chute (dist=%.1f mm, vel=%.2f m/s).",
                     robot_id_, static_cast<long long>(elapsed.count()),
+                    contact_confirmed ? "sim" : "timeout",
                     dist, last_override_msg_->kick_speed);
             }
         }
@@ -818,7 +825,7 @@ void PathFollowerNode::runKick(const movement::Coordinate& current_pos) {
             // (kick_fire_count subia, timer terminava) mas a bola nunca se movia nem um
             // milímetro, mesmo com contato próximo (confirmado em teste: deslocamento=0.0mm em
             // toda tentativa, exclusivo do time amarelo).
-            constexpr double kKickAdvanceSpeed = 6.0;
+            constexpr double kKickAdvanceSpeed = 1.5;
             const double max_lin = this->get_parameter("max_linear_speed").as_double();
             const double min_lin = this->get_parameter("min_linear_speed").as_double();
             const double kick_advance = movement::applyMinMaxLinearSpeed(kKickAdvanceSpeed, min_lin, max_lin);
