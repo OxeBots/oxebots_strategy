@@ -25,6 +25,7 @@
 #include "oxebots_interfaces/msg/robot_motion_override.hpp"
 #include "oxebots_interfaces/msg/ssl_geometry_data.hpp"
 #include "ssl_league_msgs/msg/referee.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/int64.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "ament_index_cpp/get_package_share_directory.hpp"
@@ -107,6 +108,15 @@ public:
     active_branch_pub_ = this->create_publisher<std_msgs::msg::String>(
       "/strategy/active_branch", rclcpp::QoS(10).transient_local().reliable());
     tick_duration_pub_ = this->create_publisher<std_msgs::msg::Int64>("/strategy/tick_duration_us", 10);
+
+    // Canal opcional de injeção de falha (E1b F2): pausa o loop de tick para simular árvore travada
+    fault_freeze_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+      "/benchmark/fault_freeze_bt", 10,
+      [this](const std_msgs::msg::Bool::SharedPtr msg) {
+        if (msg) {
+          fault_freeze_bt_.store(msg->data);
+        }
+      });
   }
 
   BT::Blackboard::Ptr getBlackboard() const { return blackboard_; }
@@ -294,11 +304,13 @@ public:
 
     while (rclcpp::ok()) {
       if (has_data_ && has_geometry_) {
-        try {
-          refresh();
-          tickOnce();
-        } catch (const std::exception& e) {
-          RCLCPP_ERROR(this->get_logger(), "Erro ao executar tick: %s", e.what());
+        if (!fault_freeze_bt_.load()) {
+          try {
+            refresh();
+            tickOnce();
+          } catch (const std::exception& e) {
+            RCLCPP_ERROR(this->get_logger(), "Erro ao executar tick: %s", e.what());
+          }
         }
       } else {
         RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
@@ -969,6 +981,7 @@ public:
 
   std::atomic<bool> has_data_{false};
   std::atomic<bool> has_geometry_{false};
+  std::atomic<bool> fault_freeze_bt_{false};
   BT::BehaviorTreeFactory factory_;
   BT::Tree tree_;
   std::unique_ptr<BT::Groot2Publisher> publisher_;
@@ -978,6 +991,7 @@ public:
   rclcpp::Subscription<oxebots_interfaces::msg::GameState>::SharedPtr game_state_sub_;
   rclcpp::Subscription<ssl_league_msgs::msg::Referee>::SharedPtr gc_sub_;
   rclcpp::Subscription<oxebots_interfaces::msg::SSLGeometryData>::SharedPtr geometry_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr fault_freeze_sub_;
   rclcpp::Publisher<oxebots_interfaces::msg::RobotMotionOverride>::SharedPtr override_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr active_branch_pub_;
   rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr tick_duration_pub_;

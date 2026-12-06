@@ -34,6 +34,7 @@ public:
     // atacante para receber o passe e evitar recuos bruscos ou duplo toque do cobrador.
     this->declare_parameter<double>("post_free_kick_lock_s", 1.5);
     this->declare_parameter<std::string>("role_allocation_mode", "dynamic");
+    this->declare_parameter<bool>("bypass_hysteresis_on_loss", true);
     // dynamic_typing=true permite operational_kickers: [] (que o parser YAML do ROS 2 lê como
     // PARAMETER_BYTE_ARRAY vazio) ou [0, 1, 2] (PARAMETER_INTEGER_ARRAY) sem lançar exceção!
     rcl_interfaces::msg::ParameterDescriptor op_kickers_desc;
@@ -53,6 +54,7 @@ public:
     ball_touch_distance_mm_ = this->get_parameter("ball_touch_distance_mm").as_double();
     post_free_kick_lock_s_ = this->get_parameter("post_free_kick_lock_s").as_double();
     role_allocation_mode_ = this->get_parameter("role_allocation_mode").as_string();
+    bypass_hysteresis_on_loss_ = this->get_parameter("bypass_hysteresis_on_loss").as_bool();
     
     last_role_change_time_ = this->now();
     post_free_kick_handover_time_ = last_role_change_time_;
@@ -177,11 +179,20 @@ private:
 
       Vector2D r_pos = {robot.x, robot.y};
       
-      // Estimação simples de velocidade do robô
+      // Estimação simples de velocidade do robô (com proteção contra salto de teleporte > 200 mm)
       Vector2D r_vel = {0, 0};
       if (last_robot_pos_.count(id)) {
-        r_vel.x = (r_pos.x - last_robot_pos_[id].x) / dt;
-        r_vel.y = (r_pos.y - last_robot_pos_[id].y) / dt;
+        const double step_mm = std::hypot(
+          r_pos.x - last_robot_pos_[id].x, r_pos.y - last_robot_pos_[id].y);
+        if (step_mm > 200.0) {
+          last_robot_teleport_time_[id] = now;
+        } else if (
+          !last_robot_teleport_time_.count(id) ||
+          (now - last_robot_teleport_time_[id]).seconds() > 0.25)
+        {
+          r_vel.x = (r_pos.x - last_robot_pos_[id].x) / dt;
+          r_vel.y = (r_pos.y - last_robot_pos_[id].y) / dt;
+        }
       }
       last_robot_pos_[id] = r_pos;
 
@@ -213,7 +224,9 @@ private:
       }
 
       // Custo simplificado: Distância linear (mais punitiva) e alinhamento cinético
-      double cost = w1_ * r + w2_ * (1.0 - cos_theta);
+      double raw_cost = w1_ * r + w2_ * (1.0 - cos_theta);
+      last_robot_raw_cost_[id] = raw_cost;
+      double cost = raw_cost;
       
       // Bônus de Adesão (Stickiness): Quem já é o atacante tem um "desconto" no custo
       if (!is_restart_phase && id == last_attacker_id_) {
@@ -348,8 +361,36 @@ private:
       }
 
       if (eligible_ids.size() == 1) {
-        attacker_id = eligible_ids[0];
-        defender_id = kNoRobot;
+        const uint32_t survivor = eligible_ids[0];
+        if (bypass_hysteresis_on_loss_ ||
+            last_attacker_id_ == kNoRobot ||
+            last_attacker_id_ == survivor)
+        {
+          attacker_id = survivor;
+          defender_id = kNoRobot;
+          if (attacker_id != last_attacker_id_) {
+            last_role_change_time_ = now;
+          }
+        } else {
+          // Modo dyn-nb (sem bypass de perda): exige que o sobrevivente vença a histerese dupla
+          // contra o último custo conhecido do atacante ausente.
+          const double time_since_change = (now - last_role_change_time_).seconds();
+          const double cand_cost = costs[survivor];
+          const double last_att_cost = last_robot_raw_cost_.count(last_attacker_id_)
+            ? last_robot_raw_cost_[last_attacker_id_]
+            : cand_cost;
+          if ((cand_cost < last_att_cost - hysteresis_) && (time_since_change >= time_hysteresis_)) {
+            attacker_id = survivor;
+            defender_id = kNoRobot;
+            last_role_change_time_ = now;
+            RCLCPP_INFO(this->get_logger(),
+              "TROCA SEM BYPASS (dyn-nb): Sobrevivente %u venceu histerese (%.2f < %.2f - %.2f)",
+              survivor, cand_cost, last_att_cost, hysteresis_);
+          } else {
+            attacker_id = last_attacker_id_;
+            defender_id = survivor;
+          }
+        }
       } else if (eligible_ids.size() >= 2) {
         // 1. Regra de toque/batida imediata: se a bola bater em um jogador de linha que NÃO era o
         // atacante atual (dist <= ball_touch_distance_mm_) enquanto o atacante anterior está longe
@@ -569,6 +610,8 @@ private:
   double ball_touch_distance_mm_ = 160.0;
   double post_free_kick_lock_s_ = 1.5;
   std::string role_allocation_mode_ = "dynamic";
+  bool bypass_hysteresis_on_loss_ = true;
+  std::map<uint32_t, double> last_robot_raw_cost_;
   static constexpr double kReceiveMaxSpeedFrac = 0.8;  // da velocidade de voo
   double ball_speed_mps_ = 0.0;
   bool ball_in_flight_ = false;
@@ -585,6 +628,7 @@ private:
   rclcpp::Subscription<oxebots_interfaces::msg::GameState>::SharedPtr game_state_sub_;
   Vector2D last_ball_pos_;
   std::map<uint32_t, Vector2D> last_robot_pos_;
+  std::map<uint32_t, rclcpp::Time> last_robot_teleport_time_;
   rclcpp::Publisher<oxebots_interfaces::msg::RoleAssignment>::SharedPtr role_pub_;
   rclcpp::Subscription<oxebots_interfaces::msg::GameData>::SharedPtr game_sub_;
 };

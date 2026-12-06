@@ -550,3 +550,43 @@ TEST_F(RoleAssignerNodeTest, StaticRoleAllocationModeKeepsFixedIdsOnRobotLoss)
   EXPECT_EQ(roles.attacker_id, 1u);
   EXPECT_EQ(roles.defender_id, 2u);
 }
+
+// ============================================================================
+// 15. Salto de teleporte (> 200 mm) não gera velocidade fantasma nem quebra histerese
+// ============================================================================
+TEST_F(RoleAssignerNodeTest, TeleportJumpDoesNotInducePhantomVelocityOrBreakHysteresis)
+{
+  rclcpp::NodeOptions opts;
+  opts.append_parameter_override("hysteresis", 2.5);
+  opts.append_parameter_override("time_hysteresis", 0.0);
+  auto node = std::make_shared<RoleAssignerNode>(opts);
+
+  node->processGameState(makeGameState(GameState::PHASE_RUN, 0));
+
+  // Frame pré-teleporte: robô 2 é atacante em (1550, -770), robô 1 é defensor em (-175, -25)
+  auto gd = std::make_shared<GameData>();
+  gd->ball.x = 1600.0f;
+  gd->ball.y = -750.0f;
+  gd->robots.allies = {
+    makeRobot(0, -1950.0f, 0.0f, 0.0f),
+    makeRobot(1, -175.0f, -25.0f, 0.0f),
+    makeRobot(2, 1550.0f, -770.0f, 0.0f)
+  };
+  node->processGameData(gd);
+  ASSERT_EQ(node->getLastPublishedRoles().attacker_id, 2u);
+
+  // Teleporte (Fase 2A moderada): bola em (1350, -350), robô 1 (def) em (900, -350, r=0.45m),
+  // robô 2 (att) em (250, -350, r=1.10m). ΔC = 2.0*(1.10 - 0.45) = 1.30 < 2.50 (hysteresis).
+  // Sem a guarda de teleporte, o salto de 1550 -> 250 mm geraria velocidade fantasma oposta à bola
+  // (+2.0 de penalidade cinética) e quebraria o lock-in de 2.5. Com a guarda, robô 2 mantém o papel.
+  gd->ball.x = 1350.0f;
+  gd->ball.y = -350.0f;
+  gd->robots.allies = {
+    makeRobot(0, -1950.0f, 0.0f, 0.0f),
+    makeRobot(1, 900.0f, -350.0f, 0.0f),
+    makeRobot(2, 250.0f, -350.0f, 0.0f)
+  };
+  node->processGameData(gd);
+  EXPECT_EQ(node->getLastPublishedRoles().attacker_id, 2u);
+  EXPECT_EQ(node->getLastPublishedRoles().defender_id, 1u);
+}
