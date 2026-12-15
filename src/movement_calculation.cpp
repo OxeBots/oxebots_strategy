@@ -748,7 +748,14 @@ void PathFollowerNode::applySafetyGate(oxebots_interfaces::msg::RobotCmdData& cm
     if (last_game_state_ && last_game_state_->speed_limit_mps > 0.0f) {
         speed_cap = std::min(speed_cap, last_game_state_->speed_limit_mps);
     }
-    if (motion_limit_mps_ > 0.0f) {
+    // O override de SetMotionLimit só existe em STOP e BALL_PLACEMENT. Ele é limpo na troca de fase
+    // (game_state_callback), mas os três strategy_node publicam no mesmo /robot_motion_limit e um tick
+    // de STOP atrasado pode republicar 0,75 depois da limpeza: sem este filtro, o teto ficava preso
+    // durante o jogo. Fora dessas fases o override é ignorado (o teto do GameState continua valendo).
+    const bool motion_limit_phase = !last_game_state_ ||
+        last_game_state_->phase == oxebots_interfaces::msg::GameState::PHASE_STOP ||
+        last_game_state_->phase == oxebots_interfaces::msg::GameState::PHASE_BALL_PLACEMENT;
+    if (motion_limit_phase && motion_limit_mps_ > 0.0f) {
         speed_cap = std::min(speed_cap, motion_limit_mps_);
     }
     if (target_max_speed_ > 0.0f) {

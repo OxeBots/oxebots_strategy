@@ -3,6 +3,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "behaviortree_cpp/bt_factory.h"
 #include "oxebots_strategy/movement_calculation.h"
+#include "std_msgs/msg/float32.hpp"
 #include "oxebots_strategy/d_star_planner.h"
 #include "oxebots_strategy/go_to_point_node.h"
 #include "oxebots_strategy/is_ball_in_our_half_condition.h"
@@ -534,6 +535,103 @@ TEST(SafetyGateUnitTest, EnforcesStopSpeedCapKickClampStaleGcAndWatchdog)
     EXPECT_FLOAT_EQ(last_cmd->robots[0].x_velocity, 0.0f);
     EXPECT_FLOAT_EQ(last_cmd->robots[0].y_velocity, 0.0f);
     EXPECT_FLOAT_EQ(last_cmd->robots[0].kick_speed, 0.0f);
+}
+
+// Regressão: cada robô tem o seu strategy_node, e os três publicam no mesmo /robot_motion_limit.
+// Na volta de STOP para RUN, um tick de STOP atrasado (de qualquer árvore que ainda não viu a
+// troca de fase) republica 0.75 depois que o controlador já limpou o override. O limite pedido
+// em STOP não pode continuar valendo em jogo.
+TEST(SafetyGateUnitTest, StaleStopMotionLimitIsNotEnforcedAfterReturnToPlay)
+{
+    if (!rclcpp::ok()) {
+        rclcpp::init(0, nullptr);
+    }
+    auto controller = std::make_shared<PathFollowerNode>();
+    auto helper = std::make_shared<rclcpp::Node>("test_safety_gate_stale_limit_helper");
+
+    std::optional<oxebots_interfaces::msg::RobotCmd> last_cmd;
+    auto cmd_sub = helper->create_subscription<oxebots_interfaces::msg::RobotCmd>(
+        "/robot_commands", rclcpp::SensorDataQoS(),
+        [&](const oxebots_interfaces::msg::RobotCmd::SharedPtr msg) {
+            last_cmd = *msg;
+        });
+
+    auto gd_pub = helper->create_publisher<oxebots_interfaces::msg::GameData>("/game_data", 10);
+    auto gs_pub = helper->create_publisher<oxebots_interfaces::msg::GameState>(
+        "/game_state", rclcpp::QoS(1).transient_local().reliable());
+    auto ov_pub = helper->create_publisher<oxebots_interfaces::msg::RobotMotionOverride>(
+        "/robot_motion_override", 10);
+    auto limit_pub = helper->create_publisher<std_msgs::msg::Float32>(
+        "/robot_motion_limit", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable());
+
+    rclcpp::executors::SingleThreadedExecutor exec;
+    exec.add_node(controller);
+    exec.add_node(helper);
+
+    auto spin_for = [&](std::chrono::milliseconds dur) {
+        const auto end = std::chrono::steady_clock::now() + dur;
+        while (std::chrono::steady_clock::now() < end) {
+            exec.spin_some();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+
+    oxebots_interfaces::msg::GameData gd;
+    oxebots_interfaces::msg::RobotGameData r0;
+    r0.id = 0;
+    r0.x = 0.0f;
+    r0.y = 0.0f;
+    r0.orientation = 0.0f;
+    gd.robots.allies.push_back(r0);
+    gd_pub->publish(gd);
+
+    oxebots_interfaces::msg::RobotMotionOverride ov;
+    ov.robot_id = 0;
+    ov.mode = oxebots_interfaces::msg::RobotMotionOverride::MODE_KICK;
+    ov.kick_speed = 6.0f;  // body bump: avança a 1.5 m/s na direção da orientação
+
+    std_msgs::msg::Float32 limit;
+    limit.data = 0.75f;
+
+    // 1. STOP: árvore de STOP pede 0.75 m/s
+    oxebots_interfaces::msg::GameState gs;
+    gs.phase = oxebots_interfaces::msg::GameState::PHASE_STOP;
+    gs.speed_limit_mps = 0.75f;
+    gs.stale = false;
+    gs_pub->publish(gs);
+    limit_pub->publish(limit);
+    spin_for(std::chrono::milliseconds(40));
+
+    // 2. Volta ao jogo: o controlador vê RUN e limpa o override...
+    gs.phase = oxebots_interfaces::msg::GameState::PHASE_RUN;
+    gs.speed_limit_mps = 1.5f;
+    gs_pub->publish(gs);
+    spin_for(std::chrono::milliseconds(40));
+
+    // 3. ...e só depois chega o 0.75 de um tick de STOP atrasado de outra árvore
+    limit_pub->publish(limit);
+    spin_for(std::chrono::milliseconds(40));
+
+    ov_pub->publish(ov);
+    last_cmd.reset();
+    spin_for(std::chrono::milliseconds(40));
+    ASSERT_TRUE(last_cmd.has_value());
+    ASSERT_FALSE(last_cmd->robots.empty());
+    const float v_run = std::hypot(last_cmd->robots[0].x_velocity, last_cmd->robots[0].y_velocity);
+    EXPECT_GT(v_run, 0.76f);
+
+    // 4. De volta a STOP, o mesmo pedido de 0.75 m/s volta a valer
+    gs.phase = oxebots_interfaces::msg::GameState::PHASE_STOP;
+    gs.speed_limit_mps = 0.0f;  // isola o override: sem teto do GameState
+    gs_pub->publish(gs);
+    limit_pub->publish(limit);
+    spin_for(std::chrono::milliseconds(40));
+    ov_pub->publish(ov);
+    last_cmd.reset();
+    spin_for(std::chrono::milliseconds(40));
+    ASSERT_TRUE(last_cmd.has_value());
+    const float v_stop = std::hypot(last_cmd->robots[0].x_velocity, last_cmd->robots[0].y_velocity);
+    EXPECT_LE(v_stop, 0.751f);
 }
 
 TEST(SafetyGateUnitTest, EnforcesBallRadialVelocityClampDuringStopAndOpponentRestart)
