@@ -4,10 +4,12 @@
 #include "geometry_msgs/msg/twist.hpp"
 #include "oxebots_interfaces/msg/robot_goal.hpp"
 #include "oxebots_interfaces/msg/game_data.hpp"
+#include "oxebots_interfaces/msg/robot_prediction.hpp"
 #include "oxebots_interfaces/msg/robot_cmd.hpp"
 #include "oxebots_interfaces/msg/robot_motion_override.hpp"
 #include "oxebots_interfaces/msg/robot_motion_status.hpp"
 #include "oxebots_interfaces/msg/game_state.hpp"
+#include "oxebots_interfaces/msg/role_assignment.hpp"
 #include "oxebots_interfaces/msg/ssl_geometry_data.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "std_msgs/msg/float32.hpp"
@@ -36,12 +38,17 @@ public:
 
 private:
     void game_data_callback(const oxebots_interfaces::msg::GameData::SharedPtr msg);
+    void robot_prediction_callback(const oxebots_interfaces::msg::RobotPrediction::SharedPtr msg);
     void goal_callback(const oxebots_interfaces::msg::RobotGoal::SharedPtr msg);
     void path_callback(const nav_msgs::msg::Path::SharedPtr msg);
     void override_callback(const oxebots_interfaces::msg::RobotMotionOverride::SharedPtr msg);
     void geometry_callback(const oxebots_interfaces::msg::SSLGeometryData::SharedPtr msg);
     void game_state_callback(const oxebots_interfaces::msg::GameState::SharedPtr msg);
+    void role_callback(const oxebots_interfaces::msg::RoleAssignment::SharedPtr msg);
     void motion_limit_callback(const std_msgs::msg::Float32::SharedPtr msg);
+    bool isGoalkeeperLocked() const;
+    double getEffectiveLinearParam(const char * base_name, const char * gk_name, bool is_gk) const;
+    double getEffectiveAngularParam(const char * base_name, const char * gk_name, bool is_gk) const;
     void clampVelocities(const movement::Coordinate& current_pos, float& vx, float& vy);
     void calculate_and_move();
 
@@ -63,11 +70,13 @@ private:
     rclcpp::Publisher<oxebots_interfaces::msg::RobotCmd>::SharedPtr cmd_vel_pub_;
     rclcpp::Publisher<oxebots_interfaces::msg::RobotMotionStatus>::SharedPtr status_pub_;
     rclcpp::Subscription<oxebots_interfaces::msg::GameData>::SharedPtr game_data_sub_;
+    rclcpp::Subscription<oxebots_interfaces::msg::RobotPrediction>::SharedPtr robot_prediction_sub_;
     rclcpp::Subscription<oxebots_interfaces::msg::RobotGoal>::SharedPtr goal_sub_;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_sub_;
     rclcpp::Subscription<oxebots_interfaces::msg::RobotMotionOverride>::SharedPtr override_sub_;
     rclcpp::Subscription<oxebots_interfaces::msg::SSLGeometryData>::SharedPtr geometry_sub_;
     rclcpp::Subscription<oxebots_interfaces::msg::GameState>::SharedPtr game_state_sub_;
+    rclcpp::Subscription<oxebots_interfaces::msg::RoleAssignment>::SharedPtr role_sub_;
     rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr motion_limit_sub_;
 
     rclcpp::TimerBase::SharedPtr timer_;
@@ -87,24 +96,26 @@ private:
     // Histerese da repulsão de contato: entra a kContactEnterMm, só desarma a kContactExitMm.
     bool contact_repulsion_active_ = false;
 
-    // Estado para termo derivativo (amortecimento D) do controle angular (evita overshoot/oscilação de yaw)
+    // Estado filtrado vindo do oxebots_prediction (/robot_predicted) + predição de latência
+    oxebots_interfaces::msg::RobotPrediction::SharedPtr last_robot_prediction_;
+    std::chrono::steady_clock::time_point last_prediction_time_;
+    bool has_robot_prediction_ = false;
+    double est_vx_mps_ = 0.0;
+    double est_vy_mps_ = 0.0;
+    // Fallback EMA quando /robot_predicted está indisponível ou use_kalman_filter=false
     bool has_prev_orientation_ = false;
     double prev_orientation_ = 0.0;
     double filtered_omega_ = 0.0;
     std::chrono::steady_clock::time_point prev_control_time_;
 
-    // Filtro de suavização de velocidade linear para eliminar solavancos do efeito escada do grid de 5cm do D*
-    float prev_vx_ = 0.0f;
-    float prev_vy_ = 0.0f;
-
     oxebots_interfaces::msg::GameData::SharedPtr last_game_data_;
     oxebots_interfaces::msg::SSLGeometryData::SharedPtr last_geometry_;
     oxebots_interfaces::msg::GameState::SharedPtr last_game_state_;
     std::chrono::steady_clock::time_point last_game_state_time_;
-    bool has_received_game_state_ = false;
     static constexpr std::chrono::milliseconds kGameStateTimeout{500};
     int robot_id_ = 0;
     int default_goalkeeper_id_ = 0;
+    std::optional<uint32_t> active_goalkeeper_id_;
     bool game_data_received_ = false;
 
     bool is_yellow_team_ = false;
@@ -129,12 +140,15 @@ private:
     oxebots_interfaces::msg::RobotMotionOverride::SharedPtr last_override_msg_;
     std::chrono::steady_clock::time_point last_override_time_;
 
-    // Estado da máquina de chute, portado de KickBallNode: dispara por kKickFireWindow, depois
-    // aplica kKickCooldown antes de aceitar outro pedido. Persiste entre ativações (não é
-    // resetado quando o override volta a NONE), já que o cooldown só importa para o PRÓXIMO
-    // pedido de chute, não para o modo atualmente ativo.
-    enum class KickPhase { IDLE, FIRING };
-    static constexpr std::chrono::milliseconds kKickFireWindow{200};
+    // Estado da máquina de chute, portado de KickBallNode: pré-avança por kick_advance_delay_ms
+    // (sem acionar o kicker, para vencer a inércia e garantir contato com a bola), depois dispara
+    // por kick_fire_window_ms e aplica kKickCooldown antes de aceitar outro pedido.
+    // O cooldown persiste entre ativações, já que só importa para o PRÓXIMO pedido de chute.
+    enum class KickPhase { IDLE, ADVANCING, FIRING };
+    static constexpr int kDefaultKickAdvanceDelayMs = 120;
+    static constexpr int kDefaultKickMinContactMs = 35;
+    static constexpr double kDefaultKickContactDistMm = 99.0;
+    static constexpr int kDefaultKickFireWindowMs = 180;
     static constexpr std::chrono::milliseconds kKickCooldown{600};
     KickPhase kick_phase_ = KickPhase::IDLE;
     std::chrono::steady_clock::time_point kick_start_time_;

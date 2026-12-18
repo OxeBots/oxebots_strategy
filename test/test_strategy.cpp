@@ -456,7 +456,8 @@ TEST(SafetyGateUnitTest, EnforcesStopSpeedCapKickClampStaleGcAndWatchdog)
     ov.kick_speed = 6.0f;
     ov_pub->publish(ov);
 
-    spin_for(std::chrono::milliseconds(40));
+    // O chute só sai depois do pré-avanço (contato mínimo de 35 ms)
+    spin_for(std::chrono::milliseconds(80));
     ASSERT_TRUE(last_cmd.has_value());
     ASSERT_FALSE(last_cmd->robots.empty());
     const float v_stop = std::hypot(last_cmd->robots[0].x_velocity, last_cmd->robots[0].y_velocity);

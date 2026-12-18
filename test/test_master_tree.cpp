@@ -405,7 +405,7 @@ TEST_F(MasterTreeTest, StopThenForceStartResumesTheRolesAfterStop)
 
   goTo(kRun, false, "defender");
   EXPECT_EQ(tickBranch(), kRunBranch);
-  EXPECT_TRUE(h->ran("ShadowBall"));
+  EXPECT_TRUE(h->ran("DefenderClear"));
 
   goTo(kRun, false, "goalkeeper");
   EXPECT_EQ(tickBranch(), kRunBranch);
@@ -846,8 +846,8 @@ TEST_F(MasterTreeTest, PenaltyTheirsOtherRobotsHoldPositionAndNeverKick)
 
 TEST_F(MasterTreeTest, RunBranchDispatchesGoalkeeperAttackerDefenderAndIdle)
 {
-  // Goleiro: defesa de linha por padrão; na área faz LateralClear e, se passar de 8s (SC-25),
-  // aciona o afastamento de emergência (Goalkeeper com mode="urgent_clear").
+  // Goleiro: defesa de linha por padrão; na área afasta com Goalkeeper (mode="normal") e, se passar
+  // de 8s (SC-25), aciona o afastamento de emergência (mode="urgent_clear").
   goTo(kRun, false, "goalkeeper");
   EXPECT_EQ(tickBranch(), kRunBranch);
   EXPECT_TRUE(h->ran("UpdateBallPosition"));
@@ -857,7 +857,8 @@ TEST_F(MasterTreeTest, RunBranchDispatchesGoalkeeperAttackerDefenderAndIdle)
   h->setStatus("IsBallInArea", NodeStatus::SUCCESS);
   h->tick();
   EXPECT_EQ(h->branch(), kRunBranch);
-  EXPECT_TRUE(h->ran("LateralClear"));
+  EXPECT_TRUE(h->ran("Goalkeeper"));
+  EXPECT_EQ(h->rawPort("Goalkeeper", "mode"), "normal");
   EXPECT_EQ(h->stats("GoalLineDefend").halts, 1);
 
   h->setStatus("BallHeldTimer", NodeStatus::FAILURE);  // > 8s na área própria (SC-25)
@@ -866,7 +867,7 @@ TEST_F(MasterTreeTest, RunBranchDispatchesGoalkeeperAttackerDefenderAndIdle)
   EXPECT_TRUE(h->ran("Goalkeeper"));
   EXPECT_EQ(h->rawPort("Goalkeeper", "mode"), "urgent_clear");
   EXPECT_EQ(h->rawPort("Goalkeeper", "kick_speed"), "3.0");
-  EXPECT_EQ(h->stats("LateralClear").halts, 1);
+  EXPECT_EQ(h->stats("Goalkeeper").halts, 1);  // o ramo normal foi interrompido
 
   // Atacante: persegue o ponto seguro de interceptação e, quando alcança a bola no campo
   // adversário, chuta com KickBall limitado a 3.0 m/s (SC-24).
@@ -885,10 +886,18 @@ TEST_F(MasterTreeTest, RunBranchDispatchesGoalkeeperAttackerDefenderAndIdle)
   EXPECT_TRUE(h->ran("KickBall"));
   EXPECT_EQ(h->rawPort("KickBall", "kick_speed"), "3.0");
 
-  // Defensor: cobre o gol com ShadowBall (ou marca o oponente com posse).
+  // Defensor: vai na bola no nosso campo; com ela na área do goleiro, cobre o gol com ShadowBall
+  // (ou marca o oponente com posse).
   reset();
   goTo(kRun, false, "defender");
   EXPECT_EQ(tickBranch(), kRunBranch);
+  EXPECT_TRUE(h->ran("DefenderClear"));
+  EXPECT_FALSE(h->ran("ShadowBall"));
+
+  h->setStatus("IsBallInArea", NodeStatus::SUCCESS);
+  h->tick();
+  EXPECT_EQ(h->branch(), kRunBranch);
+  EXPECT_FALSE(h->ran("DefenderClear"));
   EXPECT_TRUE(h->ran("ShadowBall"));
   EXPECT_EQ(h->rawPort("ShadowBall", "ratio"), "0.35");
 
@@ -921,7 +930,7 @@ TEST_F(MasterTreeTest, RunBranchRoleSwitchHaltsTheOldRoleInTheSameTick)
   EXPECT_EQ(tickBranch(), kRunBranch);
   EXPECT_EQ(h->stats("GoToPoint").halts, 1);
   EXPECT_FALSE(h->ran("GoToPoint"));
-  EXPECT_TRUE(h->ran("ShadowBall"));
+  EXPECT_TRUE(h->ran("DefenderClear"));
 
   useRole("attacker");
   EXPECT_EQ(tickBranch(), kRunBranch);
@@ -939,17 +948,17 @@ TEST_F(MasterTreeTest, RunBranchRoleSwitchHaltsTheOldRoleInTheSameTick)
 TEST_F(MasterTreeTest, RunBranchLoneAttackerCoversGoalInOurHalfAndAttacksInTheirs)
 {
   // SC-23 (P03) integrado na MainTreeEL em fase RUN: sem defensor e com bola no nosso campo,
-  // o atacante cobre o gol; quando a bola vai para o campo adversário, retoma o ataque.
+  // o atacante afasta a bola solta; quando ela vai para o campo adversário, retoma o ataque.
   goTo(kRun, false, "attacker");
   s().has_defender = false;
   h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
   EXPECT_EQ(tickBranch(), kRunBranch);
-  EXPECT_TRUE(h->ran("ShadowBall"));
+  EXPECT_TRUE(h->ran("DefenderClear"));
   EXPECT_FALSE(h->ran("GoToPoint"));
 
   h->setStatus("IsBallInOurHalf", NodeStatus::FAILURE);
   EXPECT_EQ(tickBranch(), kRunBranch);
-  EXPECT_FALSE(h->ran("ShadowBall"));
+  EXPECT_FALSE(h->ran("DefenderClear"));
   EXPECT_TRUE(h->ran("UpdateBallPosition"));
   EXPECT_TRUE(h->ran("CalculateInterception"));
   EXPECT_TRUE(h->ran("GoToPoint"));
@@ -1057,28 +1066,62 @@ protected:
   std::unique_ptr<MasterTreeHarness> h;
 };
 
-TEST_F(LoneAttackerTest, WithoutDefenderAndBallInOurHalfTheAttackerCoversTheGoal)
+TEST_F(LoneAttackerTest, WithoutDefenderAndLooseBallInOurHalfTheAttackerInterceptsAndClears)
 {
   s().has_defender = false;
   h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
   h->tick();
   EXPECT_EQ(h->branch(), "CoverGoalWhenAlone");
-  EXPECT_TRUE(h->ran("ShadowBall"));
+  EXPECT_TRUE(h->ran("DefenderClear"));
+  EXPECT_FALSE(h->ran("ShadowBall"));
   EXPECT_FALSE(h->ran("MarkOpponent"));
-  EXPECT_FALSE(h->ran("GoToPoint"));  // não persegue a bola
-  EXPECT_FALSE(h->ran("KickBall"));
+  EXPECT_FALSE(h->ran("GoToPoint"));
+
+  // Quando DefenderClear termina alinhado com a bola, dispara KickBall para afastar
+  h->setStatus("DefenderClear", NodeStatus::SUCCESS);
+  h->tick();
+  EXPECT_EQ(h->branch(), "CoverGoalWhenAlone");
+  EXPECT_TRUE(h->ran("KickBall"));
 }
 
-TEST_F(LoneAttackerTest, WithoutDefenderAndOpponentWithTheBallTheAttackerMarksHim)
+TEST_F(LoneAttackerTest, WithoutDefenderAndOpponentWithBallTheAttackerContainsHim)
 {
   s().has_defender = false;
+  s().alone_defender_aggressive = false;  // Opção A (padrão)
   h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
   h->setStatus("IsOpponentControllingBall", NodeStatus::SUCCESS);
   h->tick();
   EXPECT_EQ(h->branch(), "CoverGoalWhenAlone");
   EXPECT_TRUE(h->ran("MarkOpponent"));
+  EXPECT_FALSE(h->ran("DefenderClear"));
   EXPECT_FALSE(h->ran("ShadowBall"));
   EXPECT_FALSE(h->ran("GoToPoint"));
+}
+
+TEST_F(LoneAttackerTest, WithoutDefenderInAggressiveModeTheAttackerClearsEvenWhenOpponentControlsBall)
+{
+  s().has_defender = false;
+  s().alone_defender_aggressive = true;  // Opção B
+  h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
+  h->setStatus("IsOpponentControllingBall", NodeStatus::SUCCESS);
+  h->tick();
+  EXPECT_EQ(h->branch(), "CoverGoalWhenAlone");
+  EXPECT_TRUE(h->ran("DefenderClear"));
+  EXPECT_FALSE(h->ran("MarkOpponent"));
+  EXPECT_FALSE(h->ran("ShadowBall"));
+}
+
+TEST_F(LoneAttackerTest, WithoutDefenderAndBallInAreaTheAttackerCoversOutsideArea)
+{
+  s().has_defender = false;
+  h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
+  h->setStatus("IsBallInArea", NodeStatus::SUCCESS);
+  h->tick();
+  EXPECT_EQ(h->branch(), "CoverGoalWhenAlone");
+  EXPECT_TRUE(h->ran("ShadowBall"));
+  EXPECT_FALSE(h->ran("DefenderClear"));
+  EXPECT_FALSE(h->ran("MarkOpponent"));
+  EXPECT_FALSE(h->ran("KickBall"));
 }
 
 TEST_F(LoneAttackerTest, WithoutDefenderAndBallInTheirHalfTheAttackerAttacks)
@@ -1088,6 +1131,7 @@ TEST_F(LoneAttackerTest, WithoutDefenderAndBallInTheirHalfTheAttackerAttacks)
   EXPECT_NE(h->branch(), "CoverGoalWhenAlone");
   EXPECT_TRUE(h->ran("UpdateBallPosition"));
   EXPECT_TRUE(h->ran("GoToPoint"));
+  EXPECT_FALSE(h->ran("DefenderClear"));
   EXPECT_FALSE(h->ran("ShadowBall"));
   EXPECT_FALSE(h->ran("MarkOpponent"));
 }
@@ -1098,6 +1142,7 @@ TEST_F(LoneAttackerTest, WithDefenderTheAttackerNeverCoversTheGoal)
   h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
   h->setStatus("IsOpponentControllingBall", NodeStatus::SUCCESS);
   h->tick(5);
+  EXPECT_FALSE(h->ran("DefenderClear"));
   EXPECT_FALSE(h->ran("ShadowBall"));
   EXPECT_FALSE(h->ran("MarkOpponent"));
   EXPECT_TRUE(h->ran("UpdateBallPosition"));
@@ -1109,10 +1154,12 @@ TEST_F(LoneAttackerTest, DefenderReturningHandsTheGoalBackAndTheAttackResumes)
   h->setStatus("IsBallInOurHalf", NodeStatus::SUCCESS);
   h->tick();
   ASSERT_EQ(h->branch(), "CoverGoalWhenAlone");
+  ASSERT_TRUE(h->ran("DefenderClear"));
 
   s().has_defender = true;  // o cartão expirou ou o robô voltou à visão
   h->tick();
   EXPECT_NE(h->branch(), "CoverGoalWhenAlone");
+  EXPECT_FALSE(h->ran("DefenderClear"));
   EXPECT_FALSE(h->ran("ShadowBall"));
   EXPECT_TRUE(h->ran("UpdateBallPosition"));
 }
@@ -1139,7 +1186,7 @@ TEST_F(MasterTreeTest, SoloGoalkeeperLeavesAreaToAttackInRunAndTakesOurSetPieces
   // 2. Se a bola entrar na nossa área, ele limpa como goleiro (State3_BallInArea)
   h->setStatus("IsBallInArea", NodeStatus::SUCCESS);
   h->tick();
-  EXPECT_TRUE(h->ran("LateralClear"));
+  EXPECT_TRUE(h->ran("Goalkeeper"));
   EXPECT_FALSE(h->ran("CalculateInterception"));
 
   // 3. Em bola parada do adversário (ex: FREE_KICK deles), o goleiro solo defende a meta normalmente

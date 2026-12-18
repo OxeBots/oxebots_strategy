@@ -606,6 +606,8 @@ DStarPlannerNode::DStarPlannerNode() : Node("d_star_planner_node")
     default_goalkeeper_id_ = safe_param("goalkeeper_id", 0).as_int();
     is_yellow_ = safe_param("is_yellow_team", false).as_bool();
     invert_sides_ = safe_param("invert_sides", false).as_bool();
+    (void)safe_param("min_linear_speed", 0.0);
+    (void)safe_param("min_angular_speed", 0.0);
     planning_rate_hz_ = safe_param("planning_rate_hz", 10.0).as_double();
     // Taxa usada só quando a bola está a close_ball_distance_m_ ou menos do robô: a defasagem
     // entre "detectar contato" (na árvore, via GoToPointNode::ball_contact_threshold_mm) e o
@@ -658,13 +660,27 @@ DStarPlannerNode::DStarPlannerNode() : Node("d_star_planner_node")
     game_state_sub_ = create_subscription<oxebots_interfaces::msg::GameState>(
       "/game_state", qos, std::bind(&DStarPlannerNode::game_state_callback, this, std::placeholders::_1));
 
+    role_sub_ = create_subscription<oxebots_interfaces::msg::RoleAssignment>(
+      "/role_assignment", qos, std::bind(&DStarPlannerNode::role_callback, this, std::placeholders::_1));
+
     planning_timer_ = create_wall_timer(std::chrono::milliseconds(static_cast<int>(1000.0 / planning_rate_hz_)),
                                         std::bind(&DStarPlannerNode::plan_and_publish, this));
 }
 
+bool DStarPlannerNode::isGoalkeeperLocked() const
+{
+    if (active_goalkeeper_id_.has_value()) {
+        return static_cast<uint32_t>(robot_id_) == *active_goalkeeper_id_;
+    }
+    if (gs_goalkeeper_id_.has_value()) {
+        return static_cast<uint32_t>(robot_id_) == *gs_goalkeeper_id_;
+    }
+    return robot_id_ == default_goalkeeper_id_;
+}
+
 void DStarPlannerNode::updatePlanningRate(double ball_dist_m)
 {
-    bool should_be_fast = ball_dist_m < close_ball_distance_m_;
+    bool should_be_fast = isGoalkeeperLocked() || (ball_dist_m < close_ball_distance_m_);
     if (should_be_fast == fast_replan_active_)
         return;  // já está na taxa certa, evita recriar o timer todo tick
 
@@ -698,8 +714,7 @@ DStarPlannerNode::PenaltyAreaBounds DStarPlannerNode::computePenaltyAreaBounds()
     }
 
     PenaltyAreaBounds bounds;
-    const int active_gk_id = our_goalkeeper_id_.value_or(default_goalkeeper_id_);
-    if (robot_id_ == active_gk_id) {
+    if (isGoalkeeperLocked()) {
         // O goleiro pode entrar na própria área, mas não na adversária
         if (effective_is_yellow) {
             bounds.block_positive = false;
@@ -794,27 +809,45 @@ void DStarPlannerNode::game_state_callback(const oxebots_interfaces::msg::GameSt
 {
     if (!msg) return;
     std::lock_guard<std::mutex> lock(node_mutex_);
-    const bool side_changed = !own_goal_positive_x_.has_value() || *own_goal_positive_x_ != msg->our_goal_positive_x;
+    const bool was_gk = isGoalkeeperLocked();
+    const bool changed = !own_goal_positive_x_.has_value() || *own_goal_positive_x_ != msg->our_goal_positive_x;
     own_goal_positive_x_ = msg->our_goal_positive_x;
-
-    bool gk_changed = false;
     if (!msg->stale) {
-        const int new_gk_id = static_cast<int>(msg->our_goalkeeper_id);
-        gk_changed = !our_goalkeeper_id_.has_value() || *our_goalkeeper_id_ != new_gk_id;
-        our_goalkeeper_id_ = new_gk_id;
+        gs_goalkeeper_id_ = msg->our_goalkeeper_id;
         ball_min_distance_m_ = (msg->ball_min_distance_mm > 0.0f)
             ? static_cast<double>(msg->ball_min_distance_mm) / 1000.0
             : 0.0;
     } else {
+        gs_goalkeeper_id_.reset();
         ball_min_distance_m_ = 0.0;
     }
-
-    // Troca de lados ou de goleiro (R-02, SC-17, SC-22): redesenha as paredes de área no grid.
-    if ((side_changed || gk_changed) && raw_map_data_ && last_geometry_) {
-        RCLCPP_INFO(get_logger(), "D* [Robô %d]: estado de área mudou (nosso gol em x %s, goleiro=%d); redesenhando as áreas.",
+    const bool now_gk = isGoalkeeperLocked();
+    // Troca de lados ou mudança dinâmica de goleiro: redesenha as áreas no grid.
+    if ((changed || was_gk != now_gk) && raw_map_data_ && last_geometry_) {
+        RCLCPP_INFO(get_logger(), "D* [Robô %d]: redesenhando áreas (nosso gol em x %s, goleiro=%s).",
                     robot_id_, msg->our_goal_positive_x ? "positivo" : "negativo",
-                    our_goalkeeper_id_.value_or(default_goalkeeper_id_));
+                    now_gk ? "sim" : "nao");
         applyMapWithPenaltyBounds(raw_map_data_);
+    }
+    if (was_gk != now_gk) {
+        updatePlanningRate(std::hypot(current_x_ - ball_x_, current_y_ - ball_y_));
+    }
+}
+
+void DStarPlannerNode::role_callback(const oxebots_interfaces::msg::RoleAssignment::SharedPtr msg)
+{
+    if (!msg) return;
+    std::lock_guard<std::mutex> lock(node_mutex_);
+    const bool was_gk = isGoalkeeperLocked();
+    active_goalkeeper_id_ = msg->goalkeeper_id;
+    const bool now_gk = isGoalkeeperLocked();
+    if (was_gk != now_gk) {
+        RCLCPP_INFO(get_logger(), "D* [Robô %d]: papel de goleiro alterado (%s, gk_id=%u).",
+                    robot_id_, now_gk ? "sim" : "nao", msg->goalkeeper_id);
+        if (raw_map_data_ && last_geometry_) {
+            applyMapWithPenaltyBounds(raw_map_data_);
+        }
+        updatePlanningRate(std::hypot(current_x_ - ball_x_, current_y_ - ball_y_));
     }
 }
 
@@ -831,9 +864,20 @@ void DStarPlannerNode::goal_callback(const oxebots_interfaces::msg::RobotGoal::S
 {
     if (msg->robot_id == robot_id_)
     {
-        std::lock_guard<std::mutex> lock(node_mutex_);
-        target_goal_msg_ = msg;
-        consecutive_failures_ = 0;
+        bool publish_now = false;
+        {
+            std::lock_guard<std::mutex> lock(node_mutex_);
+            target_goal_msg_ = msg;
+            consecutive_failures_ = 0;
+            publish_now =
+                (msg->planner_type == oxebots_interfaces::msg::RobotGoal::PLANNER_STRAIGHT_LINE) &&
+                (last_map_data_ != nullptr);
+        }
+        // Linha reta custa microssegundos: publica na hora sem esperar o timer de 10 Hz
+        // (elimina até 100 ms de latência nas defesas do goleiro e interceptações diretas).
+        if (publish_now) {
+            plan_and_publish();
+        }
     }
 }
 
@@ -924,7 +968,9 @@ void DStarPlannerNode::plan_straight_line(const geometry_msgs::msg::Point& targe
         ? std::max(0.20, effective_ball_min_m + 0.08)
         : 0.20;
 
-    if (dist > 1e-6) {
+    // O desvio local de bola na linha reta protege atacantes/defensores na aproximação final,
+    // mas o goleiro dinâmico quer INTERCEPTAR/BLOQUEAR a bola — nunca desviar dela.
+    if (dist > 1e-6 && !isGoalkeeperLocked()) {
         double ux = dx / dist;
         double uy = dy / dist;
         double perp_x = -uy;

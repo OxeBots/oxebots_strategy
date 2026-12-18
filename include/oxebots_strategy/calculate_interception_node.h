@@ -18,9 +18,9 @@ public:
 
   static BT::PortsList providedPorts();
 
-  // Distância (mm) do ponto de captura até a bola prevista: perto o bastante para o dribbler
-  // encostar já alinhado, sem mirar no centro exato da bola (evita colisão de frente).
-  static constexpr double kCaptureDistanceMm = 115.0;
+  // Distância (mm) do ponto de captura até a bola prevista: menor que o contato físico real (~97 mm)
+  // + zona morta de chegada (~10 mm), garantindo que o robô encoste o kicker na bola sem frear antes.
+  static constexpr double kCaptureDistanceMm = 80.0;
 
   // Default da porta "carry_distance_mm" (ver providedPorts()): distância (mm) do "ponto de
   // carga" (intercept_carry_x/y) até a bola, do lado do GOL — negativo, então o ponto fica além

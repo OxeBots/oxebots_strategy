@@ -61,6 +61,7 @@ struct Scenario
   bool kicker_operational{true};
   bool has_defender{true};  // P03: falso com só goleiro + atacante em campo
   bool has_attacker{true};  // falso com só goleiro em campo (goleiro-atacante solo)
+  bool alone_defender_aggressive{false};  // false=Opção A (contenção), true=Opção B (bote direto)
 
   // --- Cor e lado ---
   bool is_yellow{false};
@@ -102,6 +103,7 @@ struct Scenario
     bb.set("kicker_operational", kicker_operational);
     bb.set("has_defender", has_defender);
     bb.set("has_attacker", has_attacker);
+    bb.set("alone_defender_aggressive", alone_defender_aggressive);
 
     bb.set("is_yellow", is_yellow);
     bb.set("side_sign", side_sign);
@@ -145,6 +147,7 @@ inline const std::map<std::string, std::type_index> & expectedKeyTypes()
     {"kicker_operational", typeid(bool)},
     {"has_defender", typeid(bool)},
     {"has_attacker", typeid(bool)},
+    {"alone_defender_aggressive", typeid(bool)},
     {"is_yellow", typeid(bool)},
     {"side_sign", typeid(int)},
     {"field_length", typeid(double)},

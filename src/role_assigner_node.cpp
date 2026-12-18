@@ -41,6 +41,8 @@ public:
       "operational_kickers",
       rclcpp::ParameterValue(std::vector<int64_t>{0, 1, 2}),
       op_kickers_desc);
+    this->declare_parameter<double>("min_linear_speed", 0.0);
+    this->declare_parameter<double>("min_angular_speed", 0.0);
 
     goalkeeper_id_ = this->get_parameter("goalkeeper_id").as_int();
     w1_ = this->get_parameter("w1").as_double();

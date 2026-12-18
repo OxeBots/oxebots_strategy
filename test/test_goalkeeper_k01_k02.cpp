@@ -198,7 +198,7 @@ TEST_F(GoalkeeperK01K02Test, K01_HoldLimitForcesUrgentClearanceInArea)
 {
   populateStandardGeometry(-4500.0);
   // Goleiro entre o gol (-4500) e a bola (-4000, 100), próximo da bola (~215 mm),
-  // porém fora do cone de pré-chute lateral (dot < 0 -> sem urgência vai ao pré-chute com D*)
+  // porém fora do cone de pré-chute lateral (dot < 0 -> sem urgência vai ao pré-chute em linha reta)
   populatePoseAndBall(2u, -4100.0, 290.0, -1.08, -4000.0, 100.0);
 
   auto tree = factory_.createTreeFromText(
@@ -211,13 +211,14 @@ TEST_F(GoalkeeperK01K02Test, K01_HoldLimitForcesUrgentClearanceInArea)
     )",
     bb_);
 
-  // Antes de estourar max_hold_s: usa D* para ir ao ponto de pré-chute atrás da bola
+  // Antes de estourar max_hold_s: já atrás da bola e a menos de 450 mm, vai em linha reta ao ponto
+  // de pré-chute, sem chutar
   EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
   spinBriefly();
   ASSERT_TRUE(last_goal_.has_value());
   EXPECT_EQ(
     last_goal_->planner_type,
-    oxebots_interfaces::msg::RobotGoal::PLANNER_DSTAR);
+    oxebots_interfaces::msg::RobotGoal::PLANNER_STRAIGHT_LINE);
   EXPECT_FALSE(last_override_.has_value());
 
   // Após max_hold_s (50 ms): entra em limpeza urgente (linha reta direto na bola + chute)
@@ -423,6 +424,155 @@ TEST_F(GoalkeeperK01K02Test, A1_GoToPointClampsRobot0OutsidePenaltyAreaWhenNotGo
   ASSERT_TRUE(last_goal_.has_value());
   EXPECT_EQ(last_goal_->robot_id, 1u);
   EXPECT_NEAR(last_goal_->pose.pose.position.x * 1000.0, -4100.0, 1.0);
+}
+
+// GoalLineDefend mantém disable_arrival_latch ativo e intercepta chutes usando fallback ball_vx/ball_vy
+TEST_F(GoalkeeperK01K02Test, GoalLineDefendDisablesLatchAndInterceptsViaBlackboardFallback)
+{
+  populateStandardGeometry(-4500.0);
+  populatePoseAndBall(0u, -4200.0, 0.0, 0.0, -2000.0, 100.0);
+  bb_->set("ball_vx", -2500.0);
+  bb_->set("ball_vy", 200.0);
+
+  auto tree = factory_.createTreeFromText(
+    R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Main">
+        <GoalLineDefend robot_id="{robot_id}" ball_x="{ball_x}" ball_y="{ball_y}"/>
+      </BehaviorTree>
+    </root>
+    )",
+    bb_);
+
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+  spinBriefly();
+  ASSERT_TRUE(last_goal_.has_value());
+  EXPECT_TRUE(last_goal_->disable_arrival_latch);
+  EXPECT_EQ(
+    last_goal_->planner_type,
+    oxebots_interfaces::msg::RobotGoal::PLANNER_STRAIGHT_LINE);
+  // Em interceptação recua para a profundidade máxima (-4500 + 260 = -4240 mm) e antecipa o Y do chute (> 200 mm)
+  EXPECT_NEAR(last_goal_->pose.pose.position.x * 1000.0, -4240.0, 5.0);
+  EXPECT_GT(last_goal_->pose.pose.position.y * 1000.0, 200.0);
+}
+
+// LateralClear mantém disable_arrival_latch ativo e antecipa bola em movimento
+TEST_F(GoalkeeperK01K02Test, LateralClearDisablesLatchAndPredictsMovingBall)
+{
+  populateStandardGeometry(-4500.0);
+  populatePoseAndBall(0u, -4200.0, -100.0, 0.0, -3800.0, 0.0);
+  bb_->set("ball_vx", 0.0);
+  bb_->set("ball_vy", 1000.0);
+
+  auto tree = factory_.createTreeFromText(
+    R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Main">
+        <LateralClear robot_id="{robot_id}" ball_x="{ball_x}" ball_y="{ball_y}" kick_speed="{ks}"/>
+      </BehaviorTree>
+    </root>
+    )",
+    bb_);
+
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+  spinBriefly();
+  ASSERT_TRUE(last_goal_.has_value());
+  EXPECT_TRUE(last_goal_->disable_arrival_latch);
+  EXPECT_EQ(
+    last_goal_->planner_type,
+    oxebots_interfaces::msg::RobotGoal::PLANNER_STRAIGHT_LINE);
+  // Sem predição o alvo ficaria próximo a y=0; com ball_vy=1000 mm/s deve antecipar para y > 100 mm
+  EXPECT_GT(last_goal_->pose.pose.position.y * 1000.0, 100.0);
+}
+
+// GoalLineDefend intercepta chutes médios (1.2 m/s do meio-campo) e chutes no canto com margem em Y
+TEST_F(GoalkeeperK01K02Test, GoalLineDefendInterceptsMediumAndCornerShots)
+{
+  // Campo 4.5 m (igual ao do log): my_goal_x = +2250, area 505x1350, gol = 1000
+  bb_->set("my_goal_x", 2250.0);
+  bb_->set("own_goal_x", 2250.0);
+  bb_->set("field_width", 3000.0);
+  bb_->set("penalty_area_depth", 505.0);
+  bb_->set("penalty_area_width", 1350.0);
+  bb_->set("goal_width", 1000.0);
+
+  // 1. Chute médio (1.2 m/s) do meio-campo (x=0 -> d=2250 mm): antes falhava por atrito de 800 mm/s^2
+  populatePoseAndBall(0u, 1950.0, 0.0, M_PI, 0.0, 100.0);
+  bb_->set("ball_vx", 1200.0);
+  bb_->set("ball_vy", 150.0);
+
+  auto tree = factory_.createTreeFromText(
+    R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Main">
+        <GoalLineDefend robot_id="{robot_id}" ball_x="{ball_x}" ball_y="{ball_y}"/>
+      </BehaviorTree>
+    </root>
+    )",
+    bb_);
+
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+  spinBriefly();
+  ASSERT_TRUE(last_goal_.has_value());
+  // x = 2250 - 260 = 1990 mm (profundidade máxima); y = 100 + 150 * (1990 / 1200) = 348.75 mm
+  EXPECT_NEAR(last_goal_->pose.pose.position.x * 1000.0, 1990.0, 5.0);
+  EXPECT_NEAR(last_goal_->pose.pose.position.y * 1000.0, 348.75, 10.0);
+
+  // 2. Chute no canto com ruído (y_goal = 580 mm > half=500 mm, dentro da margem inicial de 150 mm):
+  // usa árvore nova (intercepting_=false) para validar a margem de entrada e o clamp na trave (500 mm)
+  last_goal_.reset();
+  bb_->set("ball_x", 250.0);
+  bb_->set("ball_y", 280.0);
+  bb_->set("ball_vx", 2000.0);
+  bb_->set("ball_vy", 300.0);  // y_goal = 280 + 300 * (2000/2000) = 580 mm; y_line = 541 -> clamp 500
+  auto corner_tree = factory_.createTreeFromText(
+    R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Main">
+        <GoalLineDefend robot_id="{robot_id}" ball_x="{ball_x}" ball_y="{ball_y}"/>
+      </BehaviorTree>
+    </root>
+    )",
+    bb_);
+  EXPECT_EQ(corner_tree.tickOnce(), BT::NodeStatus::RUNNING);
+  spinBriefly();
+  ASSERT_TRUE(last_goal_.has_value());
+  EXPECT_NEAR(last_goal_->pose.pose.position.x * 1000.0, 1990.0, 5.0);
+  EXPECT_NEAR(last_goal_->pose.pose.position.y * 1000.0, 500.0, 5.0);
+}
+
+// GoalLineDefend antecipa passes laterais em triangulação usando a velocidade da bola
+TEST_F(GoalkeeperK01K02Test, GoalLineDefendTriangulationLeadsLateralBallMotion)
+{
+  populateStandardGeometry(-4500.0);
+  populatePoseAndBall(0u, -4200.0, 0.0, 0.0, -1500.0, 0.0);
+
+  auto tree = factory_.createTreeFromText(
+    R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Main">
+        <GoalLineDefend robot_id="{robot_id}" ball_x="{ball_x}" ball_y="{ball_y}"/>
+      </BehaviorTree>
+    </root>
+    )",
+    bb_);
+
+  // Bola parada em (-1500, 0): triangulação centrada em y=0
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+  spinBriefly();
+  ASSERT_TRUE(last_goal_.has_value());
+  const double static_y_mm = last_goal_->pose.pose.position.y * 1000.0;
+  EXPECT_NEAR(static_y_mm, 0.0, 5.0);
+
+  // Passe lateral rápido (+1200 mm/s em Y): antecipa a bola em 300 mm (0,25 s), que projetados na
+  // linha de defesa (200 mm de profundidade, bola a 3000 mm do gol) dão 300 * 200 / 3000 = 20 mm
+  last_goal_.reset();
+  bb_->set("ball_vx", 0.0);
+  bb_->set("ball_vy", 1200.0);
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+  spinBriefly();
+  ASSERT_TRUE(last_goal_.has_value());
+  EXPECT_NEAR(last_goal_->pose.pose.position.y * 1000.0, static_y_mm + 20.0, 5.0);
 }
 
 }  // namespace oxebots_strategy
