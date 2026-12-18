@@ -451,7 +451,10 @@ BT::NodeStatus GoalkeeperNode::onRunning()
       }
       clampInsidePenaltyArea(target_x, target_y, kGkMarginMm);
 
-      const uint8_t detour_planner = (dist_to_ball < 450.0)
+      // Linha reta só com o goleiro atrás da bola: no modo reto ele não desvia dela, e vindo da frente
+      // a empurraria para o próprio gol. Nesse caso contorna com D*.
+      const bool behind_ball = forward_sign * dx > 0.0;
+      const uint8_t detour_planner = (behind_ball && dist_to_ball < 450.0)
         ? oxebots_interfaces::msg::RobotGoal::PLANNER_STRAIGHT_LINE
         : oxebots_interfaces::msg::RobotGoal::PLANNER_DSTAR;
       publishGoal(
